@@ -744,6 +744,93 @@ class PatchTestSuite(unittest.TestCase):
         results_main = wtp.patch.parse_header(text)
         self.assertEqual(results_main, expected)
 
+    def test_git_quoted_unicode_header(self):
+        text = (
+            'diff --git "a/somedata\\340\\270\\202\\340\\270\\233.json" '
+            '"b/somedata\\340\\270\\202\\340\\270\\233.json"\n'
+            "deleted file mode 100644\n"
+            "index 817de57..0000000\n"
+            '--- "a/somedata\\340\\270\\202\\340\\270\\233.json"\n'
+            "+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n"
+            "-foo\n"
+        )
+        expected_header = headerobj(
+            index_path=None,
+            old_path="somedataขป.json",
+            old_version="817de57",
+            new_path="/dev/null",
+            new_version="0000000",
+        )
+
+        self.assertEqual(wtp.patch.parse_git_header(text), expected_header)
+        self.assertEqual(wtp.patch.parse_header(text), expected_header)
+
+        results = list(wtp.parse_patch(text))
+        self.assert_diffs_equal(
+            results,
+            [diffobj(header=expected_header, changes=[(1, None, "foo")], text=text)],
+        )
+
+    def test_git_quoted_unicode_empty_file(self):
+        text = (
+            'diff --git "a/somedata\\340\\270\\202\\340\\270\\233.json" '
+            '"b/somedata\\340\\270\\202\\340\\270\\233.json"\n'
+            "new file mode 100644\n"
+            "index 0000000..e69de29\n"
+        )
+        expected_header = headerobj(
+            index_path=None,
+            old_path="/dev/null",
+            old_version="0000000",
+            new_path="somedataขป.json",
+            new_version="e69de29",
+        )
+
+        self.assertEqual(wtp.patch.parse_git_header(text), expected_header)
+        self.assertEqual(wtp.patch.parse_header(text), expected_header)
+        results = list(wtp.parse_patch(text))
+        self.assert_diffs_equal(
+            results,
+            [diffobj(header=expected_header, changes=[], text=text)],
+        )
+
+    def test_git_quoted_escapes_and_spaces(self):
+        text = (
+            'diff --git a/ascii.txt "b/some \\"data\\" \\340\\270\\202.txt"\n'
+            "similarity index 100%\n"
+            "index 1111111..2222222 100644\n"
+            "--- a/ascii.txt\n"
+            '+++ "b/some \\"data\\" \\340\\270\\202.txt"\t\n'
+            "@@ -1 +1 @@\n"
+            "-old\n"
+            "+new\n"
+        )
+        expected_header = headerobj(
+            index_path=None,
+            old_path="ascii.txt",
+            old_version="1111111",
+            new_path='some "data" ข.txt',
+            new_version="2222222",
+        )
+
+        self.assertEqual(wtp.patch.parse_header(text), expected_header)
+
+        binary_text = (
+            'diff --git "a/img\\340\\270\\202.png" "b/img\\340\\270\\202.png"\n'
+            "new file mode 100755\n"
+            "index 0000000..71e31ac\n"
+            'Binary files /dev/null and "b/img\\340\\270\\202.png" differ\n'
+        )
+        expected_binary_header = headerobj(
+            index_path=None,
+            old_path="/dev/null",
+            old_version="0000000",
+            new_path="imgข.png",
+            new_version="71e31ac",
+        )
+        self.assertEqual(wtp.patch.parse_header(binary_text), expected_binary_header)
+
     def test_svn_header(self):
         with open("tests/casefiles/svn-header.diff") as f:
             text = f.read()
