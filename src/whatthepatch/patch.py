@@ -45,16 +45,55 @@ default_change = re.compile("^([><]) (.*)$")
 # Headers
 
 # git has a special index header and no end part
-git_diffcmd_header = re.compile("^diff --git a/(.+) b/(.+)$")
+git_diffcmd_header = re.compile(
+    r'^diff --git ("a/(?:\\.|[^"\\])+"|a/.+) ("b/(?:\\.|[^"\\])+"|b/.+)$'
+)
 git_header_index = re.compile(r"^index ([a-f0-9]+)..([a-f0-9]+) ?(\d*)$")
-git_header_old_line = re.compile("^--- (.+)$")
-git_header_new_line = re.compile(r"^\+\+\+ (.+)$")
+git_header_old_line = re.compile(r"^--- (.+?)\t?$")
+git_header_new_line = re.compile(r"^\+\+\+ (.+?)\t?$")
 git_header_file_mode = re.compile(r"^(new|deleted) file mode \d{6}$")
 git_header_binary_file = re.compile("^Binary files (.+) and (.+) differ")
 git_binary_patch_start = re.compile(r"^GIT binary patch$")
 git_binary_literal_start = re.compile(r"^literal (\d+)$")
 git_binary_delta_start = re.compile(r"^delta (\d+)$")
 base85string = re.compile(r"^[0-9A-Za-z!#$%&()*+;<=>?@^_`{|}~-]+$")
+
+_GIT_ESCAPE_RE = re.compile(rb'\\([abtnvfr"\\]|[0-7]{1,3})')
+_GIT_ESCAPES = {
+    b"a": b"\a",
+    b"b": b"\b",
+    b"t": b"\t",
+    b"n": b"\n",
+    b"v": b"\v",
+    b"f": b"\f",
+    b"r": b"\r",
+    b'"': b'"',
+    b"\\": b"\\",
+}
+
+
+def _replace_git_escape(match):
+    token = match.group(1)
+    if token in _GIT_ESCAPES:
+        return _GIT_ESCAPES[token]
+    return bytes([int(token, 8) & 0xFF])
+
+
+def _unquote_git_path(path):
+    """Unquote and unescape a Git C-quoted path."""
+    if path and len(path) >= 2 and path.startswith('"') and path.endswith('"'):
+        raw = _GIT_ESCAPE_RE.sub(_replace_git_escape, path[1:-1].encode("utf-8"))
+        return raw.decode("utf-8", errors="surrogateescape")
+    return path
+
+
+def _normalize_git_path(path, prefix):
+    """Unquote a Git path and strip its leading diff prefix if present."""
+    path = _unquote_git_path(path)
+    if path and path.startswith(prefix):
+        path = path[len(prefix):]
+    return path
+
 
 bzr_header_index = re.compile("=== (.+)")
 bzr_header_old_line = unified_header_old_line
@@ -128,26 +167,15 @@ def parse_scm_header(text):
         diffs = findall_regex(lines, regex)
         if len(diffs) > 0:
             git_opt = findall_regex(lines, git_diffcmd_header)
-            if len(git_opt) > 0:
-                res = parser(lines)
-                if res:
-                    old_path = res.old_path
-                    new_path = res.new_path
-                    if old_path.startswith("a/"):
-                        old_path = old_path[2:]
-
-                    if new_path.startswith("b/"):
-                        new_path = new_path[2:]
-
-                    return header(
-                        index_path=res.index_path,
-                        old_path=old_path,
-                        old_version=res.old_version,
-                        new_path=new_path,
-                        new_version=res.new_version,
-                    )
-            else:
-                res = parser(lines)
+            res = parser(lines)
+            if len(git_opt) > 0 and res and parser is not parse_git_header:
+                return header(
+                    index_path=res.index_path,
+                    old_path=_normalize_git_path(res.old_path, "a/"),
+                    old_version=res.old_version,
+                    new_path=_normalize_git_path(res.new_path, "b/"),
+                    new_version=res.new_version,
+                )
 
             return res
 
@@ -240,35 +268,32 @@ def parse_git_header(text):
             new_path = binary.group(2)
 
         if old_path and new_path:
-            if old_path.startswith("a/"):
-                old_path = old_path[2:]
-
-            if new_path.startswith("b/"):
-                new_path = new_path[2:]
             return header(
                 index_path=None,
-                old_path=old_path,
+                old_path=_normalize_git_path(old_path, "a/"),
                 old_version=old_version,
-                new_path=new_path,
+                new_path=_normalize_git_path(new_path, "b/"),
                 new_version=new_version,
             )
 
     # if we go through all of the text without finding our normal info,
     # use the cmd if available
     if cmd_old_path and cmd_new_path and old_version and new_version:
-        if cmd_old_path.startswith("a/"):
-            cmd_old_path = cmd_old_path[2:]
-
-        if cmd_new_path.startswith("b/"):
-            cmd_new_path = cmd_new_path[2:]
-
         return header(
             index_path=None,
             # wow, I kind of hate this:
             # assume /dev/null if the versions are zeroed out
-            old_path="/dev/null" if old_version == "0000000" else cmd_old_path,
+            old_path=(
+                "/dev/null"
+                if old_version == "0000000"
+                else _normalize_git_path(cmd_old_path, "a/")
+            ),
             old_version=old_version,
-            new_path="/dev/null" if new_version == "0000000" else cmd_new_path,
+            new_path=(
+                "/dev/null"
+                if new_version == "0000000"
+                else _normalize_git_path(cmd_new_path, "b/")
+            ),
             new_version=new_version,
         )
 
